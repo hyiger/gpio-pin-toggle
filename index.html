@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prusa GPIO Hackerboard — Pin Toggle</title>
+<meta name="description" content="Toggle the Prusa GPIO Hackerboard's pins from Chrome over USB serial, using the Web Serial API. No install, no server.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0e1116">
+<style>
+  :root {
+    --bg: #0e1116;
+    --panel: #161b22;
+    --line: #2a3139;
+    --text: #e6edf3;
+    --dim: #8b949e;
+    --on: #ff6a3d;
+    --on-glow: rgba(255,106,61,.45);
+    --off: #30363d;
+    --ok: #3fb950;
+    --bad: #f85149;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 ui-sans-serif, -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 28px 20px;
+    gap: 22px;
+    -webkit-font-smoothing: antialiased;
+  }
+  header { text-align: center; }
+  h1 { font-size: 17px; font-weight: 600; margin: 0 0 4px; letter-spacing: .2px; }
+  .sub { color: var(--dim); font-size: 13px; }
+
+  .status {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 13px; color: var(--dim);
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 999px; padding: 7px 14px 7px 11px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--off); flex: none; }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 3px rgba(63,185,80,.15); }
+  .dot.err  { background: var(--bad); box-shadow: 0 0 0 3px rgba(248,81,73,.15); }
+
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .45; }
+
+  .connect {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 8px; padding: 10px 18px; font-size: 14px;
+    transition: background .15s, border-color .15s;
+  }
+  .connect:hover:not(:disabled) { background: #1d2430; border-color: #3d4550; }
+
+  /* The push button */
+  .pad {
+    width: 230px; height: 230px; border-radius: 50%;
+    border: 2px solid var(--line);
+    background: radial-gradient(circle at 50% 38%, #232a33, #12161c 72%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 6px;
+    box-shadow: 0 10px 30px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.06);
+    transition: transform .09s ease, box-shadow .18s ease, border-color .18s ease, background .18s ease;
+    user-select: none; -webkit-user-select: none;
+    outline: none;
+  }
+  .pad:focus-visible { border-color: #5b6572; }
+  .pad:active:not(:disabled) { transform: translateY(3px) scale(.985); box-shadow: 0 4px 14px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.05); }
+  .pad.on {
+    border-color: var(--on);
+    background: radial-gradient(circle at 50% 38%, #45241a, #1a1114 72%);
+    box-shadow: 0 10px 30px rgba(0,0,0,.5), 0 0 34px var(--on-glow), inset 0 1px 0 rgba(255,255,255,.08);
+  }
+  .pad .label { font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); }
+  .pad .state { font-size: 40px; font-weight: 650; letter-spacing: .02em; }
+  .pad.on .state { color: var(--on); }
+  .pad .hint { font-size: 11.5px; color: var(--dim); min-height: 16px; }
+  .pad.busy { opacity: .8; }
+
+  .foot { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; justify-content: center; font-size: 12.5px; color: var(--dim); }
+  .foot label { display: flex; align-items: center; gap: 6px; }
+  .foot input, .foot select {
+    font: inherit; color: var(--text); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; width: 84px;
+  }
+  .foot select { cursor: pointer; }
+  .foot select:disabled { cursor: not-allowed; opacity: .5; }
+  #pinSel { width: auto; min-width: 160px; }
+  .linkish { background: none; border: none; padding: 0; color: var(--dim); text-decoration: underline dotted; font-size: 12.5px; }
+  .linkish:hover { color: var(--text); }
+
+  #log {
+    display: none; width: min(560px, 100%); max-height: 190px; overflow: auto;
+    background: #0a0d11; border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 12px; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--dim); white-space: pre-wrap; word-break: break-word;
+  }
+  #log.show { display: block; }
+  #log .tx { color: #79c0ff; }
+  #log .rx { color: #7ee787; }
+  #log .er { color: var(--bad); }
+
+  .warn {
+    max-width: 560px; text-align: center; font-size: 13px; color: #f0c674;
+    background: rgba(240,198,116,.08); border: 1px solid rgba(240,198,116,.25);
+    border-radius: 8px; padding: 12px 14px;
+  }
+  code { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background: #0a0d11; padding: 1px 5px; border-radius: 4px; }
+
+  /* G-code reference */
+  .gcode { width: min(440px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .gcode h2 {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+    margin: 0; padding: 9px 14px; border-bottom: 1px solid var(--line);
+    font-size: 10.5px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: var(--dim);
+  }
+  .gcode h2 .tip { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 11px; opacity: .8; }
+  .grow {
+    display: flex; align-items: baseline; gap: 12px; width: 100%; text-align: left;
+    padding: 9px 14px; background: none; border: 0; border-top: 1px solid #21272f;
+    transition: background .15s;
+  }
+  .grow:first-of-type { border-top: 0; }
+  .grow:hover { background: #1c222b; }
+  .grow code {
+    flex: none; min-width: 106px; padding: 0; background: none;
+    font-size: 12.5px; color: #79c0ff; transition: color .15s;
+  }
+  .grow .what { font-size: 12.5px; color: var(--dim); }
+  .grow.active { background: rgba(255,106,61,.09); }
+  .grow.active code { color: var(--on); }
+  .grow.fired { animation: fired .6s ease-out; }
+  @keyframes fired { from { background: rgba(121,192,255,.25); } to { background: transparent; } }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Prusa GPIO Hackerboard</h1>
+  <div class="sub">Pin output over USB serial</div>
+</header>
+
+<div class="status"><span class="dot" id="dot"></span><span id="statusText">Not connected</span></div>
+
+<button class="connect" id="connectBtn">Connect to printer</button>
+
+<button class="pad" id="pad" disabled aria-pressed="false">
+  <span class="label">Pin <span id="padPin">0</span></span>
+  <span class="state" id="padState">OFF</span>
+  <span class="hint" id="padHint">floating</span>
+</button>
+
+<div class="gcode">
+  <h2>G-code <span class="tip" id="gcTip">click a line to copy</span></h2>
+  <button class="grow" id="rowSetup" type="button">
+    <code id="cmdSetup">M262 P0 B0</code><span class="what" id="whatSetup">select pin 0 as an output</span>
+  </button>
+  <button class="grow" id="rowOn" type="button">
+    <code id="cmdOn">M264 P0 B1</code><span class="what" id="whatOn">turn on</span>
+  </button>
+  <button class="grow" id="rowOff" type="button">
+    <code id="cmdOff">M264 P0 B0</code><span class="what" id="whatOff">turn off</span>
+  </button>
+</div>
+
+<div class="foot">
+  <label>Pin
+    <select id="pinSel">
+      <option value="0" selected>0 — open-drain out</option>
+      <option value="1">1 — open-drain out</option>
+      <option value="2">2 — open-drain out</option>
+      <option value="3">3 — open-drain out</option>
+      <option value="4">4 — in/out</option>
+      <option value="5">5 — in/out</option>
+      <option value="6">6 — in/out</option>
+      <option value="7">7 — in/out</option>
+    </select>
+  </label>
+  <label>Baud
+    <select id="baud">
+      <option>115200</option>
+      <option>250000</option>
+      <option>57600</option>
+      <option>9600</option>
+    </select>
+  </label>
+  <button class="linkish" id="logBtn">show log</button>
+</div>
+
+<div id="log"></div>
+
+<div id="unsupported" class="warn" style="display:none">
+  This browser doesn't expose the Web Serial API. It needs desktop Chrome or Edge —
+  Safari, Firefox and mobile browsers don't implement it. If you're running a local copy from
+  <code>file://</code>, serve it instead: <code>python3 -m http.server 8000</code>.
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+  const dot = $('dot'), statusText = $('statusText'), connectBtn = $('connectBtn');
+  const pad = $('pad'), padState = $('padState'), padHint = $('padHint'), padPin = $('padPin');
+  const pinSel = $('pinSel'), baudSel = $('baud'), logEl = $('log'), logBtn = $('logBtn');
+  const rowSetup = $('rowSetup'), rowOn = $('rowOn'), rowOff = $('rowOff'), gcTip = $('gcTip');
+  const rows = [rowSetup, rowOn, rowOff];
+
+  let port = null;
+  let writer = null;
+  let readerAbort = null;
+  let pinState = false;      // false = off, true = on (pin driven / sunk to GND)
+  let activePin = 0;         // the pin the firmware is currently set up for
+  let busy = false;
+  let pending = null;        // { resolve, timer } waiting for "ok"
+
+  // ---------- logging ----------
+  function log(text, cls) {
+    const line = document.createElement('div');
+    if (cls) line.className = cls;
+    line.textContent = text;
+    logEl.appendChild(line);
+    while (logEl.childElementCount > 300) logEl.removeChild(logEl.firstChild);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  logBtn.addEventListener('click', () => {
+    logEl.classList.toggle('show');
+    logBtn.textContent = logEl.classList.contains('show') ? 'hide log' : 'show log';
+  });
+
+  function setStatus(text, kind) {
+    statusText.textContent = text;
+    dot.className = 'dot' + (kind ? ' ' + kind : '');
+  }
+
+  // ---------- feature detection ----------
+  if (!('serial' in navigator)) {
+    $('unsupported').style.display = 'block';
+    connectBtn.disabled = true;
+    setStatus('Web Serial unavailable', 'err');
+    return;
+  }
+
+  // ---------- serial plumbing ----------
+  async function readLoop() {
+    let buf = '';
+    const decoder = new TextDecoder();
+    try {
+      while (port && port.readable) {
+        const reader = port.readable.getReader();
+        readerAbort = () => reader.cancel().catch(() => {});
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            let nl;
+            while ((nl = buf.search(/\r?\n/)) >= 0) {
+              const line = buf.slice(0, nl).trim();
+              buf = buf.slice(nl).replace(/^\r?\n/, '');
+              if (line) handleLine(line);
+            }
+          }
+        } finally {
+          reader.releaseLock();
+          readerAbort = null;
+        }
+      }
+    } catch (err) {
+      if (port) log('read error: ' + err.message, 'er');
+    }
+  }
+
+  function handleLine(line) {
+    log('< ' + line, 'rx');
+    if (!pending) return;
+    if (/^ok\b/i.test(line)) {
+      const p = pending; pending = null;
+      clearTimeout(p.timer);
+      p.resolve(true);
+    } else if (/^(error|!!|Error:)/i.test(line)) {
+      const p = pending; pending = null;
+      clearTimeout(p.timer);
+      p.resolve(false);
+    }
+  }
+
+  async function send(cmd) {
+    if (!writer) throw new Error('not connected');
+    log('> ' + cmd, 'tx');
+    flashFor(cmd);
+    await writer.write(new TextEncoder().encode(cmd + '\n'));
+    // Resolve on "ok", but never hang the UI if the firmware stays quiet.
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (pending && pending.timer === timer) { pending = null; resolve(false); }
+      }, 4000);
+      pending = { resolve, timer };
+    });
+  }
+
+  // ---------- connect / disconnect ----------
+  async function connect() {
+    try {
+      connectBtn.disabled = true;
+      setStatus('Choose the printer’s serial port…');
+      const chosen = await navigator.serial.requestPort();
+      await chosen.open({ baudRate: Number(baudSel.value) || 115200 });
+      port = chosen;
+      writer = port.writable.getWriter();
+      readLoop();
+
+      setStatus('Connected — initialising pin', 'live');
+      await initPin(currentPin());
+
+      setStatus('Connected', 'live');
+      connectBtn.textContent = 'Disconnect';
+      connectBtn.disabled = false;
+      pad.disabled = false;
+      baudSel.disabled = true;
+    } catch (err) {
+      connectBtn.disabled = false;
+      if (err && err.name === 'NotFoundError') {
+        setStatus('Not connected');           // user dismissed the port picker
+      } else {
+        setStatus((err && err.message) || 'Connection failed', 'err');
+        log('connect error: ' + ((err && err.message) || err), 'er');
+      }
+      await cleanup();
+    }
+  }
+
+  async function cleanup() {
+    try { if (readerAbort) readerAbort(); } catch (e) {}
+    try { if (writer) { writer.releaseLock(); } } catch (e) {}
+    writer = null;
+    const p = port; port = null;
+    try { if (p) await p.close(); } catch (e) {}
+    pad.disabled = true;
+    pinSel.disabled = false;
+    baudSel.disabled = false;
+    connectBtn.textContent = 'Connect to printer';
+  }
+
+  async function disconnect() {
+    connectBtn.disabled = true;
+    await cleanup();
+    pinState = false;
+    render();
+    setStatus('Not connected');
+    connectBtn.disabled = false;
+  }
+
+  navigator.serial.addEventListener('disconnect', (e) => {
+    if (port && e.target === port) {
+      cleanup().then(() => { pinState = false; render(); setStatus('Cable unplugged', 'err'); });
+    }
+  });
+
+  connectBtn.addEventListener('click', () => (port ? disconnect() : connect()));
+
+  // ---------- the toggle ----------
+  function currentPin() {
+    const n = parseInt(pinSel.value, 10);
+    return Number.isFinite(n) && n >= 0 && n <= 7 ? n : 0;
+  }
+
+  function render() {
+    const pin = currentPin();
+    const openDrain = pin <= 3;   // pins 0-3 are open-drain, 4-7 drive a real level
+    padPin.textContent = pin;
+    padState.textContent = pinState ? 'ON' : 'OFF';
+    padHint.textContent = openDrain
+      ? (pinState ? 'sinking to GND' : 'floating')
+      : (pinState ? 'driving 3.3 V' : 'driving 0 V');
+    pad.classList.toggle('on', pinState);
+    pad.setAttribute('aria-pressed', String(pinState));
+
+    // Live G-code readout for the selected pin
+    $('cmdSetup').textContent = 'M262 P' + pin + ' B0';
+    $('cmdOn').textContent    = 'M264 P' + pin + ' B1';
+    $('cmdOff').textContent   = 'M264 P' + pin + ' B0';
+    $('whatSetup').textContent = 'select pin ' + pin + ' as an output';
+    $('whatOn').textContent  = openDrain ? 'turn on — sink to GND' : 'turn on — drive 3.3 V';
+    $('whatOff').textContent = openDrain ? 'turn off — float' : 'turn off — drive 0 V';
+    rowOn.classList.toggle('active', pinState);
+    rowOff.classList.toggle('active', !pinState);
+  }
+
+  // Briefly highlight whichever listed command just went down the wire.
+  function flashFor(cmd) {
+    rows.forEach(row => {
+      if (row.querySelector('code').textContent !== cmd) return;
+      row.classList.remove('fired');
+      void row.offsetWidth;            // restart the animation
+      row.classList.add('fired');
+    });
+  }
+
+  let copyTimer = null;
+  async function copyCmd(row) {
+    const cmd = row.querySelector('code').textContent;
+    let ok = true;
+    try {
+      await navigator.clipboard.writeText(cmd);
+    } catch (e) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = cmd;
+        ta.style.cssText = 'position:fixed;top:-999px;opacity:0';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (e2) { ok = false; }
+    }
+    gcTip.textContent = ok ? 'copied ' + cmd : 'copy failed';
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { gcTip.textContent = 'click a line to copy'; }, 1800);
+  }
+  rows.forEach(row => row.addEventListener('click', () => copyCmd(row)));
+
+  // Set the pin to output and park it in a known OFF state, so the button
+  // label always matches the hardware.
+  async function initPin(pin) {
+    activePin = pin;
+    await send('M262 P' + pin + ' B0');
+    await send('M264 P' + pin + ' B0');
+    pinState = false;
+    render();
+  }
+
+  async function changePin() {
+    const next = currentPin();
+    if (!port) { activePin = next; pinState = false; render(); return; }
+    if (busy || next === activePin) { render(); return; }
+    busy = true;
+    pinSel.disabled = true;
+    pad.classList.add('busy');
+    try {
+      // Don't leave the pin you're walking away from switched on.
+      if (pinState) await send('M264 P' + activePin + ' B0');
+      setStatus('Switching to pin ' + next + '…', 'live');
+      await initPin(next);
+      setStatus('Connected', 'live');
+    } catch (err) {
+      log('pin change failed: ' + err.message, 'er');
+      setStatus('Pin change failed', 'err');
+      await cleanup();
+    } finally {
+      busy = false;
+      pinSel.disabled = false;
+      pad.classList.remove('busy');
+    }
+  }
+
+  async function toggle() {
+    if (busy || !port) return;
+    busy = true;
+    pad.classList.add('busy');
+    const next = !pinState;
+    try {
+      // Explicit write rather than M265, so the on-screen state can't drift
+      // out of sync with the pin if a command is ever dropped.
+      const ok = await send('M264 P' + activePin + ' B' + (next ? 1 : 0));
+      pinState = next;
+      render();
+      setStatus(ok ? 'Connected' : 'Connected — no "ok" returned', ok ? 'live' : 'err');
+    } catch (err) {
+      log('write error: ' + err.message, 'er');
+      setStatus('Write failed', 'err');
+      await cleanup();
+    } finally {
+      busy = false;
+      pad.classList.remove('busy');
+    }
+  }
+
+  pad.addEventListener('click', toggle);
+  pinSel.addEventListener('change', changePin);
+
+  window.addEventListener('beforeunload', () => { if (writer) { try { writer.releaseLock(); } catch (e) {} } });
+
+  render();
+})();
+</script>
+</body>
+</html>
